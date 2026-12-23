@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Agente Gym Artistic – risultati della ginnastica artistica (World Gymnastics/FIG -> Notion) (scheda 90)
 
-Versione 0.1 (23/12/2026) · sessione 1: prova a vuoto, il database Notion non esiste ancora
+Versione 0.2 (23/12/2026) · legge anche i codici FIG dei componenti dal file dei libri ufficiali
 ---------------------------------------------------------------------------
 Legge dal sito ufficiale (www.gymnastics.sport, pagina «Results») le classifiche di ginnastica
 artistica maschile e femminile e le scrive nel database Notion «Agente Gym Artistic»:
@@ -18,7 +18,7 @@ Gare lette (campo TIER del workflow: «1», «1,2» oppure «1,2,3»):
 
 Due fonti, in quest'ordine:
   1. le chiamate JSON usate dalla pagina «Results» del sito (nessuna password);
-  2. integrazioni_gym.csv (facoltativo): righe trascritte dai «Results book» ufficiali in PDF, per le
+  2. integrazioni_gym.csv: righe trascritte dai «Results book» ufficiali in PDF, per le
      classifiche in cui il sito è vuoto, incompleto o sbagliato. Dove c'è, il libro VINCE sul sito.
 
 Regole:
@@ -28,7 +28,8 @@ Regole:
 - «Posizione»: prima i finalisti, poi gli altri nell'ordine della qualificazione;
 - volteggio: chi fa un solo salto non è classificato per l'attrezzo e non viene scritto;
 - russi e bielorussi hanno sempre NOC RUS / BLR, anche dove il sito scrive AIN;
-- «ID univoco» = FIG|<id gara>|<S o J>|<M o W>|<prova>|<ID FIG>   (squadre: il NOC al posto del codice).
+- «ID univoco» = FIG|<id gara>|<S o J>|<M o W>|<prova>|<ID FIG>   (squadre: il NOC, o il nome
+  se una nazione ha più squadre, es. England e Scotland al Commonwealth: NOC GBR).
 
 Variabili (Secrets del repository): NOTION_TOKEN, NOTION_DATABASE_ID.
     In prova (DRY_RUN = true) possono mancare: l'agente legge il sito e prepara solo il rapporto.
@@ -49,7 +50,7 @@ from pathlib import Path
 import requests
 
 # ====================================================================== IMPOSTAZIONI
-VERSIONE = "0.1"
+VERSIONE = "0.2"
 CARTELLA = Path(".")
 SITO = "https://www.gymnastics.sport"
 API = SITO + "/api"
@@ -133,7 +134,7 @@ POCHE_SQUADRE = 8   # lo stesso per le squadre (Panamericani 2025: il sito si fe
 UN_SALTO = 7.5      # volteggio: chi fa un solo salto ha la media dimezzata (sotto 7,3) oppure 0
 MASSIMO = {"AA": 95, "TEAM": 300}       # punteggi oltre questi valori sono impossibili (attrezzi: 17,5)
 
-# Nomi delle colonne del database (scheda 90 §7.1, PROPOSTA da confermare)
+# Nomi delle colonne del database (scheda 90 §7.1)
 COLONNE = {
     "titolo": "Riga", "ginnasta": "Ginnasta", "noc": "NOC", "idfig": "ID FIG", "componenti": "Componenti",
     "idcomponenti": "ID FIG componenti", "gender": "Gender", "fascia": "Fascia", "specialita": "Specialità",
@@ -319,16 +320,19 @@ def elenco_gare():
 
 def leggi_integrazioni():
     """Righe dei libri ufficiali: {(id gara, sesso, sigla prova): [righe]}. Colonne del file:
-    id_gara;sesso;prova;id_fig;cognome;nome;noc;componenti;qual_pos;qual_punti;fin_pos;fin_punti;libro"""
+    id_gara;sesso;prova;id_fig;cognome;nome;noc;componenti;id_componenti;qual_pos;qual_punti;fin_pos;
+    fin_punti;libro   (squadre: nel cognome il NOC, oppure il nome della squadra)"""
     gruppi = {}
     if not FILE_INTEGRAZIONI.exists():
+        if not DRY_RUN:
+            sys.exit("ERRORE: manca integrazioni_gym.csv nella cartella principale del repository.")
         log("integrazioni_gym.csv non c'è: uso solo il sito; le classifiche dubbie restano «DA INTEGRARE».")
         return gruppi
     with open(FILE_INTEGRAZIONI, encoding="utf-8-sig", newline="") as f:
         for r in csv.DictReader(f, delimiter=";"):
             gruppi.setdefault((int(r["id_gara"]), r["sesso"], r["prova"]), []).append({
                 "id": pulisci(r["id_fig"]), "nome": pulisci(f"{r['cognome']} {r['nome']}"), "noc": r["noc"].strip(),
-                "componenti": pulisci(r.get("componenti")), "idcomponenti": "",
+                "componenti": pulisci(r.get("componenti")), "idcomponenti": pulisci(r.get("id_componenti")),
                 **{f"{k}_pos": intero(r[f"{k}_pos"]) for k in ("qual", "fin")},
                 **{f"{k}_punti": decimale(r[f"{k}_punti"]) for k in ("qual", "fin")}, "libro": r["libro"].strip()})
     return gruppi
@@ -448,7 +452,7 @@ def leggi_gara(g, integrazioni):
                 continue
             for r in blocco:
                 paese = r["noc"]
-                chi = paese if sigla == "TEAM" else (r["id"] or f"{chiave_nome(r['nome'])} {paese}")
+                chi = (paese if r["nome"] == paese else r["nome"].upper()) if sigla == "TEAM" or r["componenti"] else (r["id"] or f"{chiave_nome(r['nome'])} {paese}")
                 gruppo = f"{g['id']}|{g['_fascia']}|{sesso}|{sigla}"
                 valori = {
                     "titolo": f"{r['nome']} · {specialita} · {torneo}", "ginnasta": r["nome"], "noc": paese,
